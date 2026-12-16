@@ -43,44 +43,85 @@ function cleanText(value = "") {
 }
 
 function numberValue(value) {
-  const normalized = String(value ?? "").replace(/,/g, "").replace(/[^\d.-]/g, "");
+  const normalized = String(value ?? "")
+    .replace(/,/g, "")
+    .replace(/[^\d.-]/g, "");
+
   const parsed = Number(normalized);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function getTbody(html) {
-  const match = html.match(/<table[^>]*class=["'][^"']*datatable[^"']*["'][^>]*>[\s\S]*?<tbody[^>]*>([\s\S]*?)<\/tbody>/i);
+  const match = html.match(
+    /<table[^>]*class=["'][^"']*datatable[^"']*["'][^>]*>[\s\S]*?<tbody[^>]*>([\s\S]*?)<\/tbody>/i
+  );
   return match?.[1] || "";
 }
 
 function parseCells(row) {
-  return [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(m => cleanText(m[1]));
+  return [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)]
+    .map(m => cleanText(m[1]));
 }
 
+// FETCH ALFAST​ORE - VERSI DIAGNOSTIK
 async function alfaFetch(url) {
   if (!API_KEY) {
-    const error = new Error("ALFA_API_KEY belum diatur di Environment Variables Vercel.");
+    const error = new Error(
+      "ALFA_API_KEY belum diatur di Environment Variables Vercel."
+    );
     error.status = 500;
     throw error;
   }
 
-  const response = await fetch(url, { headers: ALFA_HEADERS });
+  let response;
 
-  if (!response.ok) {
-    const error = new Error(`Server sumber mengembalikan HTTP ${response.status}.`);
-    error.status = response.status;
+  try {
+    response = await fetch(url, {
+      method: "GET",
+      headers: ALFA_HEADERS,
+      redirect: "follow",
+      signal: AbortSignal.timeout(30000)
+    });
+  } catch (err) {
+    console.error("ALFA FETCH NETWORK ERROR:", err.message);
+
+    const error = new Error(
+      `Gagal menghubungi server Alfastore: ${err.message}`
+    );
+    error.status = 502;
     throw error;
   }
 
-  return response.text();
+  const responseText = await response.text();
+
+  if (!response.ok) {
+    console.error("ALFASTORE RESPONSE:", {
+      status: response.status,
+      body: responseText.slice(0, 1500)
+    });
+
+    const error = new Error(
+      `Server Alfastore mengembalikan HTTP ${response.status}.`
+    );
+    error.status = 502;
+    throw error;
+  }
+
+  return responseText;
 }
 
+// MUTASI PER PLU
 async function fetchMutasiData(storeId, dateSo, plu, stockFisik = 0) {
   const key = `${storeId}_${dateSo}_${plu}`;
 
-  if (mutasiCache.has(key)) return mutasiCache.get(key);
+  if (mutasiCache.has(key)) {
+    return mutasiCache.get(key);
+  }
 
-  const url = new URL("https://app.alfastore.co.id/prd/api/rpt/laporan/laporan_posisi_mutasi_per_plu");
+  const url = new URL(
+    "https://app.alfastore.co.id/prd/api/rpt/laporan/laporan_posisi_mutasi_per_plu"
+  );
+
   url.searchParams.set("storeId", storeId);
   url.searchParams.set("periode1", dateSo);
   url.searchParams.set("periode2", dateSo);
@@ -103,7 +144,7 @@ async function fetchMutasiData(storeId, dateSo, plu, stockFisik = 0) {
         const saldo = numberValue(cells[8]);
         const selisih = numberValue(cells[9]);
 
-        // Perlu divalidasi terhadap definisi stok OH resmi.
+        // Rumus Stock OH masih perlu validasi dengan laporan resmi.
         const stockOh = koreksi !== 0 ? saldo - koreksi : saldo;
 
         const result = {
@@ -127,7 +168,12 @@ async function fetchMutasiData(storeId, dateSo, plu, stockFisik = 0) {
       }
     }
 
-    return { plu, stockOh: null, plusMinus: null, found: false };
+    return {
+      plu,
+      stockOh: null,
+      plusMinus: null,
+      found: false
+    };
 
   } catch (error) {
     return {
@@ -140,6 +186,7 @@ async function fetchMutasiData(storeId, dateSo, plu, stockFisik = 0) {
   }
 }
 
+// PROSES PARALEL
 async function runConcurrent(items, limit, fn) {
   const output = new Array(items.length);
   let index = 0;
@@ -170,16 +217,25 @@ app.get("/api/health", (_req, res) => {
 // LAPORAN PROSENTASE SO
 app.get("/api/prosentase-so", async (req, res) => {
   try {
-    const storeId = String(req.query.storeId || "").trim().toUpperCase();
+    const storeId = String(req.query.storeId || "")
+      .trim()
+      .toUpperCase();
+
     const dateSo = String(req.query.dateSo || "").trim();
 
-    if (!/^[A-Z0-9]{2,12}$/.test(storeId) || !/^\d{4}-\d{2}-\d{2}$/.test(dateSo)) {
+    if (
+      !/^[A-Z0-9]{2,12}$/.test(storeId) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(dateSo)
+    ) {
       return res.status(400).json({
         error: "Isi kode toko dan tanggal SO dengan format yang benar."
       });
     }
 
-    const url = new URL("https://app.alfastore.co.id/prd/api/rpt/laporan_so/prosentase_so");
+    const url = new URL(
+      "https://app.alfastore.co.id/prd/api/rpt/laporan_so/prosentase_so"
+    );
+
     url.searchParams.set("storeId", storeId);
     url.searchParams.set("dateSo", dateSo);
 
@@ -195,7 +251,9 @@ app.get("/api/prosentase-so", async (req, res) => {
     const rows = [...tbody.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
 
     for (const row of rows) {
-      if (/TOTAL|border-top:\s*1px solid black/i.test(row[1])) continue;
+      if (/TOTAL|border-top:\s*1px solid black/i.test(row[1])) {
+        continue;
+      }
 
       const cells = parseCells(row[1]);
 
@@ -217,7 +275,9 @@ app.get("/api/prosentase-so", async (req, res) => {
       }
     }
 
-    const needMutasi = items.filter(item => item.selisihRupiah !== 0);
+    const needMutasi = items.filter(
+      item => item.selisihRupiah !== 0
+    );
 
     await runConcurrent(needMutasi, 6, async item => {
       const detail = await fetchMutasiData(
@@ -240,18 +300,31 @@ app.get("/api/prosentase-so", async (req, res) => {
     );
 
     const totalItemSo =
-      Number(matchText(/Total Item SO<\/td>\s*<td[^>]*>[:\s]*<\/td>\s*<td[^>]*>(.*?)<\/td>/i))
-      || items.length;
+      Number(
+        matchText(
+          /Total Item SO<\/td>\s*<td[^>]*>[:\s]*<\/td>\s*<td[^>]*>(.*?)<\/td>/i
+        )
+      ) || items.length;
 
     const totalItemSelisih =
-      Number(matchText(/Total Item Selisih<\/td>\s*<td[^>]*>[:\s]*<\/td>\s*<td[^>]*>(.*?)<\/td>/i))
-      || items.filter(i => i.selisihRupiah !== 0).length;
+      Number(
+        matchText(
+          /Total Item Selisih<\/td>\s*<td[^>]*>[:\s]*<\/td>\s*<td[^>]*>(.*?)<\/td>/i
+        )
+      ) || items.filter(i => i.selisihRupiah !== 0).length;
 
     res.json({
       storeId,
-      storeName: matchText(/Toko<\/td>\s*<td[^>]*>:<\/td>\s*<td[^>]*>(.*?)<\/td>/i),
-      tanggalSo: matchText(/Tanggal SO<\/td>\s*<td[^>]*>:<\/td>\s*<td[^>]*>(.*?)<\/td>/i) || dateSo,
-      jenisSo: matchText(/Jenis SO<\/td>\s*<td[^>]*>:<\/td>\s*<td[^>]*>(.*?)<\/td>/i),
+      storeName: matchText(
+        /Toko<\/td>\s*<td[^>]*>:<\/td>\s*<td[^>]*>(.*?)<\/td>/i
+      ),
+      tanggalSo:
+        matchText(
+          /Tanggal SO<\/td>\s*<td[^>]*>:<\/td>\s*<td[^>]*>(.*?)<\/td>/i
+        ) || dateSo,
+      jenisSo: matchText(
+        /Jenis SO<\/td>\s*<td[^>]*>:<\/td>\s*<td[^>]*>(.*?)<\/td>/i
+      ),
       totalItemSo,
       totalItemSelisih,
       totalBarangMinusTerdeteksi: minusItems.length,
@@ -270,7 +343,10 @@ app.get("/api/prosentase-so", async (req, res) => {
 // DETAIL MUTASI PLU
 app.get("/api/mutasi-plu", async (req, res) => {
   try {
-    const storeId = String(req.query.storeId || "").trim().toUpperCase();
+    const storeId = String(req.query.storeId || "")
+      .trim()
+      .toUpperCase();
+
     const dateSo = String(req.query.dateSo || "").trim();
     const plu = String(req.query.plu || "").trim();
     const stockFisik = numberValue(req.query.stockFisik);
